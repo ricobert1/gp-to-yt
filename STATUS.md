@@ -436,3 +436,27 @@ uploads exist) will be uploaded again. Running recovery soon after a crash keeps
   deletion checklist)?
 - Curator: should a playlist deleted on YouTube be re-created automatically? Currently it
   is reported and left for a human (delete its row in `playlists`).
+
+## First real Takeout part (2026-11-21, by the human with Claude)
+Part 1 of 80 (4 GB, 133 videos): 30 uploaded and playlisted, 103 skipped as Live Photo
+clips. Fixes made from what that run showed:
+- Live Photo motion clips: Takeout exports each iPhone Live Photo's motion as a 1.5-3.4 s
+  .MP4, usually in a different zip part from its still. New `youtube.min_duration_seconds`
+  (default 4, 0 = off): the uploader marks shorter videos SKIPPED (last_error starts with
+  db.SHORT_SKIP_PREFIX "Too short"), without using a --limit slot; unknown duration is never
+  skipped. report counts them in the SKIPPED line instead of "needs attention".
+- Tier 6 fuzzy sidecar matching never crosses camera numbers any more (takeout._camera_numbers):
+  on the partial export 123 of 133 videos had taken a neighbouring photo's or video's sidecar
+  (IMG_4775.MOV <- IMG_4772.JPG), with that file's date and title.
+- Capture date: probe_video prefers com.apple.quicktime.creationdate (filming time, with the
+  phone's offset) over creation_time, which a trim/re-save on the phone rewrites (Christmas
+  morning 2021-12-25 08:03 had creation_time 2021-12-26 14:17Z). 3 already-ingested rows were
+  corrected in the DB by hand; titles/recordingDate on YouTube for those were left to Studio.
+- quota.upload_cost_units: Google's table now puts videos.insert in its own bucket (100/day,
+  1 unit each), so config.yaml sets 0; daily_upload_limit 100 still caps uploads.
+- report: a video that a rule matches but that has no membership row (its playlist's
+  playlists.insert failed) is now listed under "needs attention".
+- Seen: HTTP 429 RATE_LIMIT_EXCEEDED on playlists.insert after ~8 creations in a row at
+  4,131/10,000 units (an unpublished creation rate limit, not the daily quota). Retried on
+  the next run; worked for one playlist ~minutes later, the other still limited.
+- YouTube files vertical videos <= 3 min as Shorts; accepted by the human (no 16:9 padding).

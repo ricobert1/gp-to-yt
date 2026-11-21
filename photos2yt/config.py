@@ -50,6 +50,9 @@ class YouTubeConfig:
     upload_chunk_size: int = DEFAULT_UPLOAD_CHUNK_SIZE
     channel_verified: bool = False  # verified channels may upload videos > 15 min
     upload_order: str = "largest_first"  # or "oldest_first"
+    # Videos shorter than this are skipped (iPhone Live Photo motion clips are ~1.5-3 s).
+    # 0 disables. A video with unknown duration is never skipped for this.
+    min_duration_seconds: float = 4.0
 
 
 @dataclass(frozen=True)
@@ -194,6 +197,18 @@ def validate_and_parse_config(raw: Any, base_dir: Optional[Path] = None, config_
                 f"got {repr(upload_order)}"
             )
 
+        min_duration = yt_data.get("min_duration_seconds", 4.0)
+        min_duration_ok = (
+            not isinstance(min_duration, bool)
+            and isinstance(min_duration, (int, float))
+            and min_duration >= 0
+        )
+        if not min_duration_ok:
+            errors.append(
+                "youtube.min_duration_seconds must be a non-negative number of seconds "
+                f"(0 disables), got {repr(min_duration)}"
+            )
+
         if yt_data and all(k in yt_data for k in ("privacy", "category_id", "made_for_kids", "title_template", "default_title")):
             if privacy in VALID_PRIVACY_VALUES and isinstance(made_for_kids, bool):
                 yt_obj = YouTubeConfig(
@@ -205,6 +220,7 @@ def validate_and_parse_config(raw: Any, base_dir: Optional[Path] = None, config_
                     upload_chunk_size=chunk_size if chunk_ok else DEFAULT_UPLOAD_CHUNK_SIZE,
                     channel_verified=channel_verified if isinstance(channel_verified, bool) else False,
                     upload_order=upload_order if upload_order in VALID_UPLOAD_ORDERS else "largest_first",
+                    min_duration_seconds=float(min_duration) if min_duration_ok else 4.0,
                 )
 
     # 4. Validate 'quota'

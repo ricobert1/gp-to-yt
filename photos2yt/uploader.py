@@ -50,6 +50,7 @@ from tenacity import (
 from photos2yt import ECHOED_TO_TERMINAL
 from photos2yt.config import Config
 from photos2yt.db import (
+    SHORT_SKIP_PREFIX,
     VideoRecord,
     VideoStatus,
     get_readonly_connection,
@@ -807,9 +808,27 @@ class RunSummary:
     uploaded: int = 0
     failed: int = 0
     skipped: int = 0
+    skipped_short: int = 0  # subset of skipped: shorter than youtube.min_duration_seconds
     privacy_mismatches: int = 0
     stopped_reason: Optional[str] = None
     recovery: RecoverySummary = field(default_factory=RecoverySummary)
+
+
+def _too_short(video: VideoRecord, config: Config) -> bool:
+    minimum = getattr(config.youtube, "min_duration_seconds", 0.0)
+    return (
+        minimum > 0
+        and video.duration_s is not None
+        and video.duration_s < minimum
+    )
+
+
+def _short_skip_reason(video: VideoRecord, config: Config) -> str:
+    return (
+        f"{SHORT_SKIP_PREFIX} ({video.duration_s:.1f} s < "
+        f"{config.youtube.min_duration_seconds:g} s; likely a Live Photo motion clip); "
+        "lower youtube.min_duration_seconds and move it back to PENDING to upload it"
+    )
 
 
 def _too_long(video: VideoRecord, config: Config) -> bool:
@@ -858,6 +877,14 @@ def run_uploads(
     for video in _pending_in_upload_order(conn, config):
         if limit is not None and attempted >= limit:
             break
+
+        if _too_short(video, config):
+            transition_video_status(
+                conn, video.id, VideoStatus.SKIPPED, error=_short_skip_reason(video, config)
+            )
+            summary.skipped += 1
+            summary.skipped_short += 1
+            continue
 
         if _too_long(video, config):
             minutes = video.duration_s / 60  # type: ignore[operator]
@@ -917,7 +944,9 @@ def run_uploads(
 
     if summary.stopped_reason:
         out(f"Stopping: {summary.stopped_reason}.")
-    out(f"Done: {summary.uploaded} uploaded, {summary.failed} failed, {summary.skipped} skipped.")
+    short_note = f" ({summary.skipped_short} too short)" if summary.skipped_short else ""
+    out(f"Done: {summary.uploaded} uploaded, {summary.failed} failed, "
+        f"{summary.skipped} skipped{short_note}.")
     return summary
 
 
@@ -929,6 +958,7 @@ def run_uploads(
 class DryRunPlan:
     to_upload: list[VideoRecord] = field(default_factory=list)
     to_skip: list[VideoRecord] = field(default_factory=list)
+    to_skip_short: list[VideoRecord] = field(default_factory=list)
     interrupted: int = 0
     estimated_units: int = 0
     database_missing: bool = False
@@ -955,6 +985,9 @@ def dry_run(config: Config, *, limit: Optional[int] = None, out: Printer = print
     try:
         plan.interrupted = len(get_videos_by_status(conn, VideoStatus.UPLOADING))
         for video in _pending_in_upload_order(conn, config):
+            if _too_short(video, config):
+                plan.to_skip_short.append(video)
+                continue
             if _too_long(video, config):
                 plan.to_skip.append(video)
                 continue
@@ -975,6 +1008,9 @@ def dry_run(config: Config, *, limit: Optional[int] = None, out: Printer = print
         out(f"  - row {video.id} ({video.size_bytes / 1_000_000:.1f} MB): {title}")
     for video in plan.to_skip:
         out(f"  - would SKIP row {video.id} ({video.title}): longer than 15 min, channel not verified")
+    if plan.to_skip_short:
+        out(f"  - would SKIP {len(plan.to_skip_short)} video(s) shorter than "
+            f"{config.youtube.min_duration_seconds:g} s (likely Live Photo motion clips)")
     if plan.interrupted:
         out(f"  {plan.interrupted} interrupted upload(s) would be recovered first "
             "(may use a few extra units).")

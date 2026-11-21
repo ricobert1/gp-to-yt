@@ -874,6 +874,10 @@ def update_video_title(conn: sqlite3.Connection, video_id: int, title: str) -> b
 # start with this prefix so a later clean reconcile clears only its own note.
 RECONCILE_NOTE_PREFIX = "[reconcile"
 
+# last_error prefix for rows the uploader skips as too short (Live Photo motion clips).
+# report counts these instead of listing them under "needs attention".
+SHORT_SKIP_PREFIX = "Too short"
+
 
 def set_reconcile_note(conn: sqlite3.Connection, video_id: int, note: Optional[str]) -> bool:
     """Store (or clear, when ``note`` is None) a reconcile note in last_error.

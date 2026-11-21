@@ -16,6 +16,7 @@ youtube:
   # After changing this, run `photos2yt retitle` to update videos not yet uploaded.
   title_template: "{title} – {weekday}, {month_name} {day_num}, {year} {time}"
   default_title: "Family Video"
+  min_duration_seconds: 4        # skip shorter videos (iPhone Live Photo clips are ~1.5-3 s); 0 = off
   upload_chunk_size: 8388608       # bytes; resumable chunk, multiple of 262144 (256 KiB)
   channel_verified: false         # required for videos > 15 min
 quota:

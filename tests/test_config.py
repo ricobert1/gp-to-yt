@@ -323,3 +323,15 @@ def test_uploaded_dir_optional_and_relative_to_config(tmp_path):
     raw["paths"]["uploaded_dir"] = "done"
     cfg = validate_and_parse_config(raw, base_dir=tmp_path)
     assert cfg.paths.uploaded_dir == (tmp_path / "done").resolve()
+
+
+def test_min_duration_defaults_and_parses():
+    assert validate_and_parse_config(_raw_with_youtube()).youtube.min_duration_seconds == 4.0
+    cfg = validate_and_parse_config(_raw_with_youtube(min_duration_seconds=0))
+    assert cfg.youtube.min_duration_seconds == 0.0
+
+
+@pytest.mark.parametrize("bad", [-1, "4", True, None])
+def test_min_duration_invalid(bad):
+    with pytest.raises(ConfigError, match="min_duration_seconds"):
+        validate_and_parse_config(_raw_with_youtube(min_duration_seconds=bad))

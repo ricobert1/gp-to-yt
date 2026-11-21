@@ -23,7 +23,7 @@ from pathlib import Path, PurePath
 from typing import Callable, Optional
 
 from photos2yt.config import Config
-from photos2yt.db import RECONCILE_NOTE_PREFIX, VideoRecord, VideoStatus, get_quota_log
+from photos2yt.db import RECONCILE_NOTE_PREFIX, SHORT_SKIP_PREFIX, VideoRecord, VideoStatus, get_quota_log
 from photos2yt.quota import _pacific_today
 
 MANIFEST_NAME = "manifest.csv"
@@ -69,6 +69,7 @@ class Report:
     uploads_used: int
     upload_limit: Optional[int]
     quota_exhausted: bool
+    short_skipped: int = 0
     manifest_rows: list[dict[str, str]] = field(default_factory=list)
     attention: list[AttentionItem] = field(default_factory=list)
 
@@ -100,6 +101,29 @@ def _pending_adds(conn) -> dict[int, list[str]]:
     return out
 
 
+def _add_unrecorded_matches(conn, config: Config, pending: dict[int, list[str]]) -> None:
+    """Add playlist adds that the rules call for but that have no membership row at all.
+
+    A playlist whose playlists.insert failed (e.g. HTTP 429 on creation) never gets
+    membership rows, so _pending_adds alone would miss its videos. Reads the DB and the
+    rules file only; a missing or invalid rules file adds nothing (curate reports that).
+    """
+    from photos2yt.curator import build_plan, load_rules, resolve_rules_path
+
+    try:
+        path, _explicit = resolve_rules_path(config)
+        if not path.is_file():
+            return
+        plan = build_plan(conn, load_rules(path), config)
+    except Exception:  # report must never fail because of the rules file
+        return
+    for playlist in plan.playlists:
+        for add in playlist.to_add:
+            names = pending.setdefault(add.video.id, [])
+            if add.playlist_name not in names:
+                names.append(add.playlist_name)
+
+
 def _problems(video: VideoRecord, config: Config, pending: dict[int, list[str]]) -> list[str]:
     """Why a row needs a human to look at it (empty list = fine)."""
     problems: list[str] = []
@@ -108,7 +132,11 @@ def _problems(video: VideoRecord, config: Config, pending: dict[int, list[str]])
         problems.append(f"FAILED: {video.last_error or 'no error recorded'}")
     elif status == VideoStatus.UPLOADING:
         problems.append("upload interrupted (UPLOADING); the next `upload` run recovers it")
-    elif status == VideoStatus.SKIPPED and video.duplicate_of is None:
+    elif (
+        status == VideoStatus.SKIPPED
+        and video.duplicate_of is None
+        and not (video.last_error or "").startswith(SHORT_SKIP_PREFIX)
+    ):
         problems.append(f"SKIPPED: {video.last_error or 'no reason recorded'}")
     elif status in ON_YOUTUBE:
         if not video.youtube_video_id:
@@ -135,6 +163,11 @@ def build_report(conn, config: Config, *, clock: Optional[Callable[[], datetime]
     dups = conn.execute(
         "SELECT COUNT(*) FROM videos WHERE status = 'SKIPPED' AND duplicate_of IS NOT NULL"
     ).fetchone()[0]
+    short = conn.execute(
+        "SELECT COUNT(*) FROM videos WHERE status = 'SKIPPED' AND duplicate_of IS NULL "
+        "AND last_error LIKE ?",
+        (SHORT_SKIP_PREFIX + "%",),
+    ).fetchone()[0]
 
     quota_date = _pacific_today(clock)
     q = get_quota_log(conn, quota_date)
@@ -148,10 +181,12 @@ def build_report(conn, config: Config, *, clock: Optional[Callable[[], datetime]
         uploads_used=q["uploads_used"] if q is not None else 0,
         upload_limit=config.quota.daily_upload_limit,
         quota_exhausted=exhausted,
+        short_skipped=short,
     )
 
     playlists = _playlists_by_video(conn)
     pending = _pending_adds(conn)
+    _add_unrecorded_matches(conn, config, pending)
     videos = [
         VideoRecord.from_row(r)
         for r in conn.execute(
@@ -184,8 +219,14 @@ def format_summary(report: Report) -> str:
     for status, n in report.status_counts.items():
         total += n
         extra = ""
-        if status == VideoStatus.SKIPPED.value and report.duplicates_skipped:
-            extra = f"  ({report.duplicates_skipped} duplicate(s) of another file)"
+        if status == VideoStatus.SKIPPED.value:
+            parts = []
+            if report.duplicates_skipped:
+                parts.append(f"{report.duplicates_skipped} duplicate(s) of another file")
+            if report.short_skipped:
+                parts.append(f"{report.short_skipped} too short / Live Photo clips")
+            if parts:
+                extra = f"  ({'; '.join(parts)})"
         lines.append(f"  {status:<11} {n}{extra}")
     lines.append(f"  {'TOTAL':<11} {total}")
     lines.append(f"  On YouTube (in manifest): {len(report.manifest_rows)}")

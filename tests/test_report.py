@@ -251,3 +251,37 @@ def _write_config(tmp_path: Path) -> Path:
         encoding="utf-8",
     )
     return p
+
+
+def test_short_skips_counted_not_flagged(config, seeded):
+    conn = get_connection(config.paths.db_path)
+    add(conn, "IMG_6464.MP4", "SKIPPED", last_error="Too short (1.5 s < 4 s; likely a Live Photo motion clip)")
+    report = build_report(conn, config, clock=lambda: FROZEN_NOW)
+    conn.close()
+    assert report.short_skipped == 1
+    assert all(a.filename != "IMG_6464.MP4" for a in report.attention)
+    assert "1 too short / Live Photo clips" in format_summary(report)
+
+
+def test_video_missing_from_uncreated_playlist_needs_attention(config, seeded):
+    # A playlist whose creation failed has no playlist/membership rows at all.
+    (config.config_path.parent / "rules.yaml").write_text(
+        "playlists:\n"
+        "  - name: \"Never Created\"\n"
+        "    privacy: unlisted\n"
+        "    match:\n"
+        "      any:\n"
+        "        - {every_video: true}\n"
+    )
+    conn = get_connection(config.paths.db_path)
+    report = build_report(conn, config, clock=lambda: FROZEN_NOW)
+    conn.close()
+    attention = "\n".join(f"{a.filename}: {a.problem}" for a in report.attention)
+    assert "playlist add to 'Never Created' not done yet" in attention
+
+
+def test_invalid_rules_file_does_not_break_report(config, seeded):
+    (config.config_path.parent / "rules.yaml").write_text("playlists: [nonsense")
+    conn = get_connection(config.paths.db_path)
+    build_report(conn, config, clock=lambda: FROZEN_NOW)  # no exception
+    conn.close()

@@ -1446,3 +1446,28 @@ def test_no_secrets_in_output(conn, config, tracker, make_video):
     assert "SECRET-SESSION-123" not in out.text
     assert "upload_id" not in out.text
     assert not os.environ.get("NEVER_SET_TOKEN")  # sanity: no token in env used
+
+
+def test_shorter_than_minimum_skipped_without_using_limit(conn, config, tracker, make_video):
+    clip = make_video(title="Live clip", duration_s=2.5)
+    unknown = make_video(title="No duration", duration_s=None)
+    ok = make_video(title="Real video", duration_s=30)
+    yt = make_api(success_requests(2))
+
+    summary = run_uploads(conn, config, tracker, yt, limit=2, out=Out(), retry_sleep=no_sleep)
+
+    row = get_video(conn, clip.id)
+    assert row.status == VideoStatus.SKIPPED
+    assert row.last_error.startswith("Too short")
+    assert (summary.skipped, summary.skipped_short) == (1, 1)
+    assert get_video(conn, ok.id).status == VideoStatus.UPLOADED
+    assert get_video(conn, unknown.id).status == VideoStatus.UPLOADED  # unknown length: upload
+    assert insert_count(yt) == 2
+
+
+def test_minimum_duration_zero_disables_skip(conn, config, tracker, make_video):
+    cfg = replace(config, youtube=replace(config.youtube, min_duration_seconds=0))
+    clip = make_video(duration_s=1.5)
+    yt = make_api(success_requests(1))
+    run_uploads(conn, cfg, tracker, yt, out=Out(), retry_sleep=no_sleep)
+    assert get_video(conn, clip.id).status == VideoStatus.UPLOADED

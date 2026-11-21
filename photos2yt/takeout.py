@@ -105,6 +105,27 @@ def check_ffprobe_available() -> bool:
     return shutil.which("ffprobe") is not None
 
 
+APPLE_CREATIONDATE_TAG = "com.apple.quicktime.creationdate"
+
+
+def _parse_apple_creationdate(raw) -> Optional[datetime]:
+    """Parse e.g. '2021-12-25T08:03:31-0500' (offset may also be '-05:00' or 'Z').
+    Returns an aware datetime, or None if missing or unparseable (or without an offset)."""
+    if not raw:
+        return None
+    text = str(raw).strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    m = re.match(r"^(.*[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?)([+-]\d{2}):?(\d{2})$", text)
+    if not m:
+        return None
+    try:
+        parsed = datetime.fromisoformat(f"{m.group(1)}{m.group(2)}:{m.group(3)}")
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
 def probe_video(video_path: Path, ffprobe_bin: str = "ffprobe") -> VideoProbeResult:
     """Probe video file using ffprobe to extract duration and creation_time.
 
@@ -123,7 +144,8 @@ def probe_video(video_path: Path, ffprobe_bin: str = "ffprobe") -> VideoProbeRes
         "-v",
         "error",
         "-show_entries",
-        "format=duration:format_tags=creation_time:stream=duration:stream_tags=creation_time",
+        # All format tags: iPhones store the capture time in com.apple.quicktime.creationdate.
+        "format=duration:format_tags:stream=duration:stream_tags=creation_time",
         "-of",
         "json",
         str(video_path),
@@ -169,7 +191,14 @@ def probe_video(video_path: Path, ffprobe_bin: str = "ffprobe") -> VideoProbeRes
                 except (ValueError, TypeError):
                     continue
 
-    # Extract creation_time tag
+    # Capture time. Prefer Apple's com.apple.quicktime.creationdate (when it was filmed,
+    # with the phone's UTC offset) over creation_time, which an edit, trim or re-save on
+    # the phone rewrites (seen: Christmas morning 2021-12-25 08:03 stored as
+    # creation_time 2021-12-26 14:17Z on an "IMG_5138(1).mov" copy).
+    apple_time = _parse_apple_creationdate((format_dict.get("tags") or {}).get(APPLE_CREATIONDATE_TAG))
+    if apple_time is not None:
+        return VideoProbeResult(duration_s=duration_s, creation_time=apple_time)
+
     creation_time: Optional[datetime] = None
     raw_creation = (format_dict.get("tags") or {}).get("creation_time")
     if not raw_creation and streams_list:
@@ -290,6 +319,18 @@ def _match_tiers_1_to_4(video_path: Path) -> SidecarMatch:
     return SidecarMatch(None, "unmatched", "none")
 
 
+_DUP_SUFFIX = re.compile(r"\(\d+\)")
+_MEDIA_EXT = re.compile(r"\.[A-Za-z0-9]{2,5}$")
+
+
+def _camera_numbers(name: str) -> tuple[str, ...]:
+    """Digit runs in a file stem, ignoring a "(1)" duplicate suffix and a trailing
+    media extension (sidecar stems look like "IMG_4772.JPG"). Leading zeros kept."""
+    name = _DUP_SUFFIX.sub("", name)
+    name = _MEDIA_EXT.sub("", name)
+    return tuple(re.findall(r"\d+", name))
+
+
 def find_sidecar(video_path: Path) -> SidecarMatch:
     """Find matching sidecar file using the tiered matching strategy.
 
@@ -298,7 +339,8 @@ def find_sidecar(video_path: Path) -> SidecarMatch:
     Tier 3: Truncated-name variants (~46 chars base / truncated supplemental-metadata)
     Tier 4: Duplicate-suffix handling: name(1).mp4 <-> name.mp4(1).json
     Tier 5: "-edited" files inherit the original's sidecar
-    Tier 6: Fuzzy fallback within the same directory (recorded as low confidence)
+    Tier 6: Fuzzy fallback within the same directory (recorded as low confidence),
+            only between names with the same camera number (or no numbers)
 
     Returns:
         SidecarMatch with matched path, tier name, and confidence.
@@ -321,7 +363,11 @@ def find_sidecar(video_path: Path) -> SidecarMatch:
         if orig_match.path is not None:
             return SidecarMatch(orig_match.path, "tier_5_edited_original", "high")
 
-    # Tier 6: Fuzzy fallback within the same directory (low confidence)
+    # Tier 6: Fuzzy fallback within the same directory (low confidence).
+    # Never across different camera numbers: IMG_4775.MOV must not take IMG_4772.JPG's
+    # sidecar (wrong date and title). Seen on a real partial Takeout, where most videos'
+    # own sidecars were in other zip parts and neighbouring photos' sidecars were present.
+    video_numbers = _camera_numbers(stem)
     if dir_path.is_dir():
         best_match: Optional[Path] = None
         best_ratio = 0.0
@@ -335,6 +381,8 @@ def find_sidecar(video_path: Path) -> SidecarMatch:
             j_stem = jf.stem
             # Clean common suffixes like .supplemental-metadata for fair comparison
             clean_j_stem = j_stem.replace(".supplemental-metadata", "").replace(".supplemental", "")
+            if video_numbers and _camera_numbers(clean_j_stem) != video_numbers:
+                continue
             ratio = difflib.SequenceMatcher(None, stem.lower(), clean_j_stem.lower()).ratio()
             if ratio >= 0.6 and ratio > best_ratio:
                 best_ratio = ratio

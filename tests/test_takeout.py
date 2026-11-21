@@ -596,3 +596,45 @@ video_extensions: [.mp4, .mov]
     code = main(["-c", str(cfg_file), "ingest", "--dry-run", "--report", str(cli_report)])
     assert code == 0
     assert cli_report.is_file()
+
+
+def test_tier_6_fuzzy_never_crosses_camera_numbers(tmp_path):
+    (tmp_path / "IMG_4772.JPG.supplemental-metadata.json").write_text("{}")
+    (tmp_path / "IMG_5158.MOV.supplemental-metadata.json").write_text("{}")
+    for name in ("IMG_4775(1).MOV", "IMG_5138.mov"):
+        video = tmp_path / name
+        video.write_bytes(b"\x00")
+        assert find_sidecar(video).tier == "unmatched", name
+
+
+def test_tier_6_fuzzy_same_camera_number_still_matches(tmp_path):
+    sidecar = tmp_path / "IMG_6464.HEIC.supplemental-metadata.json"
+    sidecar.write_text("{}")
+    video = tmp_path / "IMG_6464.MP4"
+    video.write_bytes(b"\x00")
+    assert find_sidecar(video).path == sidecar
+
+
+def test_probe_video_prefers_apple_capture_date_over_creation_time():
+    """An edited/re-saved iPhone copy: creation_time is the re-save, the Apple tag is filming."""
+    mock_json = {"format": {"duration": "83.8", "tags": {
+        "creation_time": "2021-12-26T14:17:32.000000Z",
+        "com.apple.quicktime.creationdate": "2021-12-25T08:03:31-0500",
+    }}}
+    with patch("photos2yt.takeout.check_ffprobe_available", return_value=True):
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=0, stdout=json.dumps(mock_json), stderr="")
+            res = probe_video(Path("/tmp/IMG_5138(1).mov"))
+    assert res.creation_time == datetime(2021, 12, 25, 13, 3, 31, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("bad", ["", "garbage", "2021-12-25T08:03:31"])
+def test_probe_video_unusable_apple_tag_falls_back(bad):
+    mock_json = {"format": {"duration": "10", "tags": {
+        "creation_time": "2021-12-26T14:17:32Z", "com.apple.quicktime.creationdate": bad,
+    }}}
+    with patch("photos2yt.takeout.check_ffprobe_available", return_value=True):
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=0, stdout=json.dumps(mock_json), stderr="")
+            res = probe_video(Path("/tmp/x.mov"))
+    assert res.creation_time == datetime(2021, 12, 26, 14, 17, 32, tzinfo=timezone.utc)
